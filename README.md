@@ -59,3 +59,8 @@ because hunting rights on it are leased.
 Noto Sans map fonts are under the [SIL Open Font License](app/public/map/fonts/OFL.txt).
 Map icons are derived from [tangrams/icons](app/public/map/sprites/LICENSE.md) (MIT).
 Both were packaged by [Protomaps](https://github.com/protomaps/basemaps-assets).
+
+## License
+
+The code is under the [GNU General Public License v3.0](LICENSE). Map data and
+bundled assets keep the terms of their own sources, listed above.
