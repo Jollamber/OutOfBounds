@@ -1,0 +1,7 @@
+# Downloaded sources, build products and local tools: rebuild with pipeline/build.py
+/data/
+/tools/
+/app/public/data/
+node_modules/
+dist/
+__pycache__/

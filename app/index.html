@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#22291f" />
+    <title>OutOfBounds</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%2322291f'/%3E%3Cpath d='M3 5l5-2 5 3-2 7-7-1z' fill='none' stroke='%23ff6a1a' stroke-width='1.6'/%3E%3C/svg%3E" />
+  </head>
+  <body>
+    <div id="map" role="application" aria-label="Map of land boundaries"></div>
+
+    <div id="bases" class="segmented" role="radiogroup" aria-label="Base map"></div>
+    <button id="layers-toggle" class="tool" type="button" aria-expanded="false" aria-controls="layers">Layers</button>
+
+    <aside id="layers" aria-label="Map layers" hidden></aside>
+    <section id="detail" aria-label="Selected land" aria-live="polite" hidden></section>
+    <p id="hint" role="status"></p>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
