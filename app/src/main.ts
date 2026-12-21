@@ -1,14 +1,14 @@
 import { App } from "@capacitor/app";
 import {
   GeolocateControl, Map as MapView, NavigationControl, ScaleControl, addProtocol, setWorkerUrl,
-  type MapGeoJSONFeature, type Point, type VectorTileSource,
+  type LngLat, type MapGeoJSONFeature, type Point, type VectorTileSource,
 } from "maplibre-gl";
 import workerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url";
 import "maplibre-gl/dist/maplibre-gl.css";
 import { Protocol } from "pmtiles";
 import { $, el, megabytes } from "./dom";
 import { landStatus, type Land, type Parcel } from "./land";
-import { NOT_DOWNLOADED, Packs, isPhone, openMap, packSize, type County, type State } from "./packs";
+import { Packs, isPhone, openMap, packSize, type County, type State } from "./packs";
 import { COLORS, HIT_LAYERS, PARCEL_ZOOM, baseLayers, buildStyle, hatch, overlayLayers, type Base, type Overlay } from "./style";
 import "./style.css";
 
@@ -170,6 +170,8 @@ function buildLayers() {
 
 const progress = new Map<string, number>();
 const failed = new Set<string>();
+/** The tapped spot whose details need a county that isn't downloaded yet. */
+let awaiting: { county: string; at: LngLat } | null = null;
 
 async function downloadCounty(county: County) {
   if (progress.has(county.slug)) return;
@@ -182,6 +184,13 @@ async function downloadCounty(county: County) {
       refreshCounty(county);
     });
     reloadCountyTiles();
+    // Someone who tapped a spot to get its county wants to see who owns that spot.
+    const spot = awaiting?.county === county.slug ? awaiting : null;
+    if (spot) {
+      map.once("idle", () => {
+        if (awaiting === spot) inspect(map.project(spot.at), spot.at);
+      });
+    }
   } catch (e) {
     console.error(e);
     failed.add(county.slug);
@@ -259,7 +268,6 @@ function updateHint() {
 }
 map.on("zoomend", updateHint);
 map.on("error", (e) => {
-  if (e.error?.message === NOT_DOWNLOADED) return;
   const source = (e as { sourceId?: string }).sourceId;
   // NAIP only sharpens the USGS imagery beneath it, so its failures are harmless.
   if (source === "usgs-imagery" || source === "usgs-topo") {
@@ -286,6 +294,7 @@ function select(ids: number[]) {
 }
 
 function closeDetail() {
+  awaiting = null;
   $("detail").hidden = true;
   select([]);
 }
@@ -320,7 +329,7 @@ function parcelCard(p: Parcel) {
   );
 }
 
-function inspect(point: Point, lngLat: { lng: number; lat: number }) {
+function inspect(point: Point, lngLat: LngLat) {
   const hits = map.queryRenderedFeatures(point, { layers: HIT_LAYERS });
   const of = (layer: string) => unique(hits.filter((f) => f.layer.id === layer));
   const parcelHits = of("hit-parcels");
@@ -335,6 +344,7 @@ function inspect(point: Point, lngLat: { lng: number; lat: number }) {
   const close = el("button", { type: "button", className: "close", textContent: "Close" });
   close.addEventListener("click", closeDetail);
   const missing = county && !packs.has(county.slug);
+  awaiting = county && missing && parcels.length === 0 ? { county: county.slug, at: lngLat } : null;
   const zoomedOut = map.getZoom() < PARCEL_ZOOM;
   // Without ownership records, silence about public land isn't evidence of private land.
   const statuses = parcels.length === 0 && land.length === 0 ? [] : landStatus(land, parcels);

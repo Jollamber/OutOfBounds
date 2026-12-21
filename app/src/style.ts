@@ -128,6 +128,7 @@ export function buildStyle(state: State, overlaysUrl: string): StyleSpecificatio
       basemap: {
         type: "vector",
         tiles: ["pack://basemap/{z}/{x}/{y}"],
+        sparse: true, // see Packs.tile
         maxzoom: 15,
         bounds: state.bounds,
         attribution: '<a href="https://www.openstreetmap.org/copyright">© OpenStreetMap</a>, <a href="https://protomaps.com">Protomaps</a>',

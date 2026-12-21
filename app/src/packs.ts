@@ -6,7 +6,7 @@
 import { Capacitor } from "@capacitor/core";
 import { FileTransfer } from "@capacitor/file-transfer";
 import { Directory, Encoding, Filesystem } from "@capacitor/filesystem";
-import { addProtocol } from "maplibre-gl";
+import { AJAXError, addProtocol } from "maplibre-gl";
 import { PMTiles } from "pmtiles";
 import { LocalSource } from "./local-source";
 
@@ -94,8 +94,8 @@ export class Packs {
       const found = await archives[layer].getZxy(z, x, y);
       if (found) return found.data;
     }
-    // Failing here, rather than returning a blank, keeps the coarser map on screen.
-    if (layer === "basemap" && !covered) throw new Error(NOT_DOWNLOADED);
+    // "Not found", rather than a blank, makes the map stretch a coarser tile to fit (the source is "sparse").
+    if (layer === "basemap" && !covered) throw new AJAXError(404, "County not downloaded", `${layer}/${z}/${x}/${y}`, new Blob());
     return new ArrayBuffer(0);
   }
 
@@ -179,4 +179,3 @@ export class Packs {
   }
 }
 
-export const NOT_DOWNLOADED = "county not downloaded";
