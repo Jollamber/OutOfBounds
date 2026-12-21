@@ -138,6 +138,16 @@ export function buildStyle(state: State, overlaysUrl: string): StyleSpecificatio
         attribution: "Parcels: county tax assessors, MDEQ, MARIS",
       },
       overlays: { type: "vector", url: `pmtiles://${overlaysUrl}`, attribution: "Land: USGS PAD-US 4.1, MDWFP, MARIS" },
+      // One point per county. Naming the outlines instead repeats the name in every tile they cross.
+      "county-labels": {
+        type: "geojson",
+        data: {
+          type: "FeatureCollection",
+          features: state.counties.map((c) => ({
+            type: "Feature", properties: { name: c.name }, geometry: { type: "Point", coordinates: c.label },
+          })),
+        },
+      },
     },
     layers: [
       { id: "usgs-imagery", type: "raster", source: "usgs-imagery" },
@@ -227,7 +237,7 @@ export function buildStyle(state: State, overlaysUrl: string): StyleSpecificatio
       ...osmLabels,
       ...hybridLabels,
       {
-        id: "county-names", type: "symbol", source: "overlays", "source-layer": "county", minzoom: 7, maxzoom: 10,
+        id: "county-names", type: "symbol", source: "county-labels", minzoom: 7, maxzoom: 10,
         layout: { "text-field": ["get", "name"], "text-font": ["Noto Sans Medium"], "text-size": 12, "text-letter-spacing": 0.05 },
         paint: { "text-color": "#ffffff", "text-halo-color": "rgba(20,24,15,0.85)", "text-halo-width": 1.5 },
       },

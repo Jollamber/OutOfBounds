@@ -7,6 +7,7 @@ import workerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url";
 import "maplibre-gl/dist/maplibre-gl.css";
 import { Protocol } from "pmtiles";
 import { $, el, megabytes } from "./dom";
+import { makeDraggable } from "./sheet";
 import { landStatus, type Land, type Parcel } from "./land";
 import { Packs, isPhone, openMap, packSize, type County, type State } from "./packs";
 import { COLORS, HIT_LAYERS, PARCEL_ZOOM, baseLayers, buildStyle, hatch, overlayLayers, type Base, type Overlay } from "./style";
@@ -126,6 +127,8 @@ function openPanel(which: Panel | null) {
 }
 const panelOpen = (id: Panel) => $(id).hidden === false;
 const isWide = () => matchMedia("(min-width: 800px)").matches;
+
+new ResizeObserver(() => document.documentElement.style.setProperty("--bar", `${$("bar").offsetHeight}px`)).observe($("bar"));
 
 function buildLayers() {
   for (const [id, label] of Object.entries(BASES) as [Base, string][]) {
@@ -293,6 +296,8 @@ function select(ids: number[]) {
   for (const layer of ["selected-fill", "selected-line"]) map.setFilter(layer, ["in", ["id"], ["literal", ids]]);
 }
 
+const sheet = makeDraggable($("detail"), isWide, () => $("bar").getBoundingClientRect().bottom + 8);
+
 function closeDetail() {
   awaiting = null;
   $("detail").hidden = true;
@@ -351,7 +356,7 @@ function inspect(point: Point, lngLat: LngLat) {
   const where = [`${lngLat.lat.toFixed(5)}, ${lngLat.lng.toFixed(5)}`];
   if (county) where.push(`${county.name} County`);
   $("detail").replaceChildren(
-    el("header", {}, el("span", { textContent: where.join("\n") }), close),
+    el("header", {}, sheet.handle(), el("span", { textContent: where.join("\n") }), close),
     ...statuses.map((s) => {
       const node = el("div", { className: "status" }, el("strong", { textContent: s.title }), el("p", { textContent: s.body }));
       node.dataset.tone = s.tone;
@@ -367,6 +372,7 @@ function inspect(point: Point, lngLat: LngLat) {
   );
   $("detail").hidden = false;
   $("detail").scrollTop = 0;
+  sheet.refit();
   if (!isWide()) openPanel(null);
   select(parcelHits.map((f) => Number(f.id)));
 }

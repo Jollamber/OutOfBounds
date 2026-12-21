@@ -342,6 +342,13 @@ def crosscheck(slug, land, county):
     }
 
 
+def label_point(outline):
+    """Where to write a county's name: its middle, or a spot inside it if the middle falls outside."""
+    middle = outline.centroid
+    point = middle if outline.contains(middle) else outline.representative_point()
+    return [round(point.x, 4), round(point.y, 4)]
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("counties", nargs="*", help="county names such as scott or pearl-river (default: all)")
@@ -402,6 +409,7 @@ def main():
             "slug": county.slug,
             "name": county.name,
             "bounds": [round(float(v), 4) for v in cover.bounds],
+            "label": label_point(outline),
             "parcels": r["parcels"],
             "bytes": {"parcels": parcels.stat().st_size, "basemap": detail.stat().st_size},
         })

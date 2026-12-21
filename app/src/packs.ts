@@ -15,6 +15,7 @@ export interface County {
   slug: string;
   name: string;
   bounds: [number, number, number, number];
+  label: [number, number];
   parcels: number;
   bytes: Record<Layer, number>;
 }
