@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Three neighbouring parcels with one marked out. Kept inside the 66dp safe zone. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <path android:strokeColor="#FDF6D8" android:strokeWidth="2.6" android:strokeLineJoin="round"
+        android:pathData="M30,38 L52,31 L79,36 L76,60 L72,77 L36,73 Z M52,31 L55,56 M33,56 L76,60 M55,56 L53,75" />
+    <path android:fillColor="#66FF6A1A" android:strokeColor="#FF6A1A" android:strokeWidth="4.6" android:strokeLineJoin="round"
+        android:pathData="M52,31 L79,36 L76,60 L55,57 Z" />
+</vector>

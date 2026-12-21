@@ -5,3 +5,6 @@
 node_modules/
 dist/
 __pycache__/
+
+# The Android signing key. Never commit this.
+/.signing/

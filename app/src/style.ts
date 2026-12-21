@@ -1,4 +1,5 @@
 import { layers as protomapsLayers, namedFlavor } from "@protomaps/basemaps";
+import type { State } from "./packs";
 import type { ExpressionSpecification, LayerSpecification, StyleSpecification } from "maplibre-gl";
 
 export type Base = "satellite" | "topo" | "map";
@@ -11,6 +12,7 @@ export const COLORS = {
   section16: "#b06be0",
   wma: "#f2b51d",
   wma_private: "#e5484d",
+  wma_limited: "#d6409f",
   selected: "#ff6a1a",
 } as const;
 
@@ -19,7 +21,9 @@ export const baseLayers: Record<Base, string[]> = { satellite: [], topo: [], map
 export const overlayLayers: Record<Overlay, string[]> = { parcels: [], names: [], public: [], wma: [], section16: [] };
 
 /** Invisible layers that stay on so a tap can report land whose overlay is switched off. */
-export const HIT_LAYERS = ["hit-parcels", "hit-land"];
+export const HIT_LAYERS = ["hit-parcels", "hit-land", "hit-county"];
+/** Property lines start at this zoom. */
+export const PARCEL_ZOOM = 13;
 
 const NOTHING: ExpressionSpecification = ["==", ["id"], -1];
 const kindIs = (...kinds: string[]): ExpressionSpecification => ["in", ["get", "kind"], ["literal", kinds]];
@@ -30,12 +34,12 @@ const kindColor: ExpressionSpecification = [
   "local", COLORS.local,
   "section16", COLORS.section16,
   "wma_private", COLORS.wma_private,
+  "wma_limited", COLORS.wma_limited,
   COLORS.wma,
 ];
 
-export function buildStyle(county: string): StyleSpecification {
+export function buildStyle(state: State, overlaysUrl: string): StyleSpecification {
   const here = (path: string) => new URL(path, document.baseURI).href;
-  const pm = (name: string) => `pmtiles://${here(`data/${county}/${name}.pmtiles`)}`;
 
   const osm = protomapsLayers("basemap", namedFlavor("light"), { lang: "en" }).filter(
     (l) => l.id !== "address_label" && l.id !== "pois",
@@ -86,7 +90,7 @@ export function buildStyle(county: string): StyleSpecification {
   baseLayers.topo = ["usgs-topo"];
   overlayLayers.public = ["public-fill", "public-line"];
   overlayLayers.section16 = ["section16-fill", "section16-line"];
-  overlayLayers.wma = ["wma-casing", "wma-line", "wma-private-fill", "wma-private-line"];
+  overlayLayers.wma = ["wma-fill", "wma-casing", "wma-line", "wma-private-fill", "wma-private-line", "wma-limited-fill", "wma-limited-line"];
   overlayLayers.parcels = ["parcel-casing", "parcel-line"];
   overlayLayers.names = ["owner-names"];
 
@@ -123,11 +127,16 @@ export function buildStyle(county: string): StyleSpecification {
       },
       basemap: {
         type: "vector",
-        url: pm("basemap"),
+        tiles: ["pack://basemap/{z}/{x}/{y}"],
+        maxzoom: 15,
+        bounds: state.bounds,
         attribution: '<a href="https://www.openstreetmap.org/copyright">© OpenStreetMap</a>, <a href="https://protomaps.com">Protomaps</a>',
       },
-      parcels: { type: "vector", url: pm("parcels"), attribution: "Parcels: county tax assessors, MDEQ, MARIS" },
-      overlays: { type: "vector", url: pm("overlays"), attribution: "Land: USGS PAD-US 4.1, MDWFP, MARIS" },
+      parcels: {
+        type: "vector", tiles: ["pack://parcels/{z}/{x}/{y}"], minzoom: PARCEL_ZOOM, maxzoom: 15, bounds: state.bounds,
+        attribution: "Parcels: county tax assessors, MDEQ, MARIS",
+      },
+      overlays: { type: "vector", url: `pmtiles://${overlaysUrl}`, attribution: "Land: USGS PAD-US 4.1, MDWFP, MARIS" },
     },
     layers: [
       { id: "usgs-imagery", type: "raster", source: "usgs-imagery" },
@@ -145,6 +154,16 @@ export function buildStyle(county: string): StyleSpecification {
         id: "section16-fill", type: "fill", source: "overlays", "source-layer": "land",
         filter: kindIs("section16"),
         paint: { "fill-pattern": "hatch-section16", "fill-opacity": 0.85 },
+      },
+      {
+        id: "wma-fill", type: "fill", source: "overlays", "source-layer": "land",
+        filter: kindIs("wma"),
+        paint: { "fill-color": COLORS.wma, "fill-opacity": fade(0.22, 0.1) },
+      },
+      {
+        id: "wma-limited-fill", type: "fill", source: "overlays", "source-layer": "land",
+        filter: kindIs("wma_limited"),
+        paint: { "fill-pattern": "hatch-wma_limited", "fill-opacity": 0.9 },
       },
       {
         id: "wma-private-fill", type: "fill", source: "overlays", "source-layer": "land",
@@ -166,11 +185,11 @@ export function buildStyle(county: string): StyleSpecification {
         paint: { "line-color": "#14180f", "line-opacity": 0.45, "line-width": ["interpolate", ["linear"], ["zoom"], 14, 2, 18, 5] },
       },
       {
-        id: "parcel-line", type: "line", source: "parcels", "source-layer": "parcels", minzoom: 12,
+        id: "parcel-line", type: "line", source: "parcels", "source-layer": "parcels", minzoom: PARCEL_ZOOM,
         paint: {
           "line-color": "#fdf6d8",
-          "line-opacity": ["interpolate", ["linear"], ["zoom"], 12, 0.35, 14, 0.95],
-          "line-width": ["interpolate", ["linear"], ["zoom"], 12, 0.4, 14, 0.9, 18, 2.4],
+          "line-opacity": ["interpolate", ["linear"], ["zoom"], 13, 0.55, 14, 0.95],
+          "line-width": ["interpolate", ["linear"], ["zoom"], 13, 0.5, 14, 0.9, 18, 2.4],
         },
       },
       {
@@ -189,17 +208,28 @@ export function buildStyle(county: string): StyleSpecification {
         paint: { "line-color": COLORS.wma_private, "line-width": fade(0.8, 2.4) },
       },
       {
+        id: "wma-limited-line", type: "line", source: "overlays", "source-layer": "land",
+        filter: kindIs("wma_limited"),
+        paint: { "line-color": COLORS.wma_limited, "line-width": fade(0.8, 2.4) },
+      },
+      {
         id: "county-line", type: "line", source: "overlays", "source-layer": "county",
-        paint: { "line-color": "#ffffff", "line-width": 2.5, "line-dasharray": [4, 2, 1, 2] },
+        paint: { "line-color": "#ffffff", "line-width": ["interpolate", ["linear"], ["zoom"], 6, 0.7, 10, 2.5], "line-dasharray": [4, 2, 1, 2] },
       },
       { id: "selected-fill", type: "fill", source: "parcels", "source-layer": "parcels", filter: NOTHING, paint: { "fill-color": COLORS.selected, "fill-opacity": 0.16 } },
       { id: "selected-line", type: "line", source: "parcels", "source-layer": "parcels", filter: NOTHING, paint: { "line-color": COLORS.selected, "line-width": 4 } },
 
       { id: "hit-parcels", type: "fill", source: "parcels", "source-layer": "parcels", paint: { "fill-color": "#000", "fill-opacity": 0 } },
+      { id: "hit-county", type: "fill", source: "overlays", "source-layer": "county", paint: { "fill-color": "#000", "fill-opacity": 0 } },
       { id: "hit-land", type: "fill", source: "overlays", "source-layer": "land", paint: { "fill-color": "#000", "fill-opacity": 0 } },
 
       ...osmLabels,
       ...hybridLabels,
+      {
+        id: "county-names", type: "symbol", source: "overlays", "source-layer": "county", minzoom: 7, maxzoom: 10,
+        layout: { "text-field": ["get", "name"], "text-font": ["Noto Sans Medium"], "text-size": 12, "text-letter-spacing": 0.05 },
+        paint: { "text-color": "#ffffff", "text-halo-color": "rgba(20,24,15,0.85)", "text-halo-width": 1.5 },
+      },
       {
         id: "owner-names", type: "symbol", source: "parcels", "source-layer": "labels", minzoom: 14,
         // Name big tracts first, then smaller ones as you zoom in.

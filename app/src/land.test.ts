@@ -19,6 +19,16 @@ test("a private owner inside mapped public land warns first", () => {
 test("a private inholding is not described as WMA or open land", () => {
   assert.deepEqual(tones([land("wma_private")], [parcel("other")]), ["wma_private"]);
 });
+test("the wider area's record never softens a private or closed spot", () => {
+  const around = [land("federal", "open"), land("wma")];
+  assert.deepEqual(tones([land("wma_private"), ...around], [parcel("other")]), ["wma_private"]);
+  const closed = landStatus([land("wma_limited", "no hunting"), ...around], [parcel("federal")]);
+  assert.deepEqual(closed.map((s) => s.tone), ["wma_limited", "federal"]);
+  assert.ok(closed.every((s) => !/open to the public/.test(s.body)));
+});
+test("tribal land is not presented as public", () => {
+  assert.deepEqual(tones([], [parcel("tribal")]), ["warning"]);
+});
 test("16th Section land is not presented as public", () => {
   assert.deepEqual(tones([land("section16")], [parcel("school")]), ["section16"]);
   assert.match(landStatus([land("section16")], [])[0].body, /Not open public land/);

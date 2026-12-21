@@ -1,6 +1,6 @@
 /** Works out what the map layers say about one spot, and where they disagree. */
 
-export type LandKind = "federal" | "state" | "local" | "section16" | "wma" | "wma_private";
+export type LandKind = "federal" | "state" | "local" | "section16" | "wma" | "wma_private" | "wma_limited";
 
 export interface Land {
   kind: LandKind;
@@ -11,7 +11,7 @@ export interface Land {
 
 export interface Parcel {
   owner: string;
-  cls: "federal" | "state" | "school" | "local" | "other" | "unknown";
+  cls: "federal" | "state" | "school" | "local" | "tribal" | "other" | "unknown";
   addr1: string;
   addr2: string;
   city: string;
@@ -43,8 +43,11 @@ export function landStatus(land: Land[], parcels: Parcel[]): Status[] {
   const find = (kind: LandKind) => land.find((l) => l.kind === kind);
   const out: Status[] = [];
   const inholding = find("wma_private");
-  const wma = find("wma");
-  const agency = find("federal") ?? find("state");
+  const limited = find("wma_limited");
+  // Outlines of the wider area also cover its private and closed parts. Only the
+  // stricter record should speak for those spots.
+  const wma = inholding || limited ? undefined : find("wma");
+  const agency = inholding ? undefined : (find("federal") ?? find("state"));
   const local = find("local");
   const section16 = find("section16");
   const publicOwner = parcels.some((p) => p.cls === "federal" || p.cls === "state");
@@ -57,8 +60,16 @@ export function landStatus(land: Land[], parcels: Parcel[]): Status[] {
       body: "The state marks this as privately owned. You need the owner's permission.",
     });
   }
+  if (limited) {
+    out.push({
+      tone: "wma_limited",
+      title: `${limited.name}: ${limited.detail}`,
+      body: "Hunting is closed or limited here. Check this area's own rules before you go.",
+    });
+  }
   if (agency) {
-    out.push({ tone: agency.kind, title: agency.name, body: ACCESS[agency.detail] ?? ACCESS.unknown });
+    const body = limited ? "Public land, but the limit above applies." : (ACCESS[agency.detail] ?? ACCESS.unknown);
+    out.push({ tone: agency.kind, title: agency.name, body });
   }
   if (wma) {
     out.push({
@@ -71,7 +82,9 @@ export function landStatus(land: Land[], parcels: Parcel[]): Status[] {
     out.push({
       tone: "section16",
       title: section16.name,
-      body: "Not open public land. It is leased out, and any hunting rights belong to the leaseholder.",
+      body: wma
+        ? `Usually leased and not public, but the state includes this spot in ${wma.name}. Confirm before you hunt.`
+        : "Not open public land. It is leased out, and any hunting rights belong to the leaseholder.",
     });
   }
   if (local) {
@@ -84,14 +97,16 @@ export function landStatus(land: Land[], parcels: Parcel[]): Status[] {
       title: "Sources disagree about this spot",
       body: "It falls inside mapped public land, but the county tax roll lists a different owner. Treat it as private until you confirm.",
     });
-  } else if (publicOwner && !agency && !wma && !section16 && !local) {
+  } else if (parcels.some((p) => p.cls === "tribal")) {
+    out.unshift({ tone: "warning", title: "Tribal land", body: "Not open public land. You need the tribe's permission." });
+  } else if (publicOwner && !agency && !wma && !limited && !inholding && !section16 && !local) {
     out.push({
       tone: "warning",
       title: "Government owned, access not confirmed",
       body: "The tax roll lists a government owner, but this isn't on the public land map.",
     });
   } else if (parcels.some((p) => p.cls === "school") && !section16) {
-    out.push({ tone: "section16", title: "School-owned land", body: "Not open public land. Contact the school district." });
+    out.push({ tone: "section16", title: "School-owned land", body: "Not open public land. Contact the school or its district." });
   } else if (parcels.some((p) => p.cls === "local") && out.length === 0) {
     out.push({ tone: "local", title: "City or county property", body: "Owned by a local government. Don't assume hunting is allowed." });
   }

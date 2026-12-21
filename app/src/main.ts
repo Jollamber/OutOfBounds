@@ -1,21 +1,16 @@
+import { App } from "@capacitor/app";
 import {
   GeolocateControl, Map as MapView, NavigationControl, ScaleControl, addProtocol, setWorkerUrl,
-  type MapGeoJSONFeature, type Point,
+  type MapGeoJSONFeature, type Point, type VectorTileSource,
 } from "maplibre-gl";
 import workerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url";
 import "maplibre-gl/dist/maplibre-gl.css";
 import { Protocol } from "pmtiles";
+import { $, el, megabytes } from "./dom";
 import { landStatus, type Land, type Parcel } from "./land";
-import { COLORS, HIT_LAYERS, baseLayers, buildStyle, hatch, overlayLayers, type Base, type Overlay } from "./style";
+import { NOT_DOWNLOADED, Packs, isPhone, openMap, packSize, type County, type State } from "./packs";
+import { COLORS, HIT_LAYERS, PARCEL_ZOOM, baseLayers, buildStyle, hatch, overlayLayers, type Base, type Overlay } from "./style";
 import "./style.css";
-
-const COUNTY = "scott";
-const PARCEL_ZOOM = 12;
-
-interface Meta {
-  name: string;
-  bounds: [number, number, number, number];
-}
 
 const BASES: Record<Base, string> = { satellite: "Satellite", topo: "Topo", map: "Map" };
 const OVERLAYS: Record<Overlay, string> = {
@@ -31,17 +26,9 @@ const LEGEND: [string, string, string][] = [
   ["fill", COLORS.local, "City or county land"],
   ["line", COLORS.wma, "WMA boundary"],
   ["hatch", COLORS.wma_private, "Private land inside a WMA"],
+  ["hatch", COLORS.wma_limited, "WMA zone, closed or limited"],
   ["hatch", COLORS.section16, "16th Section: leased, not public"],
 ];
-
-const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
-
-function el<K extends keyof HTMLElementTagNameMap>(tag: K, props: Partial<HTMLElementTagNameMap[K]> = {}, ...children: (Node | string)[]) {
-  const node: HTMLElement = document.createElement(tag);
-  Object.assign(node, props);
-  node.append(...children);
-  return node as HTMLElementTagNameMap[K];
-}
 
 // ---- Remembered choices -------------------------------------------------
 
@@ -70,16 +57,22 @@ function savePrefs() {
 // ---- Map ----------------------------------------------------------------
 
 setWorkerUrl(workerUrl);
-addProtocol("pmtiles", new Protocol().tile);
+const overlaysUrl = new URL("data/ms/overlays.pmtiles", document.baseURI).href;
+const protocol = new Protocol();
+protocol.add(openMap(overlaysUrl));
+addProtocol("pmtiles", protocol.tile);
 
-const meta = (await (await fetch(`data/${COUNTY}/meta.json`)).json()) as Meta;
-const [west, south, east, north] = meta.bounds;
+const state = (await (await fetch("data/ms/state.json")).json()) as State;
+const packs = await Packs.load(state, new URL("data/ms/basemap.pmtiles", document.baseURI).href);
+const counties = new Map(state.counties.map((c) => [c.slug, c]));
+
+const [west, south, east, north] = state.bounds;
 const map = new MapView({
   container: "map",
-  style: buildStyle(COUNTY),
-  bounds: meta.bounds,
+  style: buildStyle(state, overlaysUrl),
+  bounds: state.bounds,
   fitBoundsOptions: { padding: 24 },
-  maxBounds: [west - 0.6, south - 0.5, east + 0.6, north + 0.5],
+  maxBounds: [west - 9, south - 3, east + 9, north + 3],
   hash: true,
   maxZoom: 19,
   attributionControl: { compact: true },
@@ -108,13 +101,33 @@ function applyVisibility() {
   paint("parcel-line", "line-color", light ? "#4a4334" : "#fdf6d8");
   paint("parcel-casing", "line-opacity", light ? 0 : 0.45);
   paint("county-line", "line-color", light ? "#22291f" : "#ffffff");
-  paint("owner-names", "text-color", light ? "#2b2618" : "#fdf6d8");
-  paint("owner-names", "text-halo-color", light ? "rgba(255,255,255,0.9)" : "rgba(20,24,15,0.9)");
+  for (const layer of ["owner-names", "county-names"]) {
+    paint(layer, "text-color", light ? "#2b2618" : "#fdf6d8");
+    paint(layer, "text-halo-color", light ? "rgba(255,255,255,0.9)" : "rgba(20,24,15,0.9)");
+  }
 }
 
-// ---- Controls -----------------------------------------------------------
+let reloads = 0;
+function reloadCountyTiles() {
+  reloads += 1;
+  for (const id of ["parcels", "basemap"]) {
+    map.getSource<VectorTileSource>(id)?.setTiles([`pack://${id}/{z}/{x}/{y}?${reloads}`]);
+  }
+}
 
-function buildControls() {
+// ---- Layers panel ---------------------------------------------------------
+
+type Panel = "layers" | "counties";
+function openPanel(which: Panel | null) {
+  for (const id of ["layers", "counties"] as const) {
+    $(id).hidden = id !== which;
+    $(`${id}-toggle`).setAttribute("aria-expanded", String(id === which));
+  }
+}
+const panelOpen = (id: Panel) => $(id).hidden === false;
+const isWide = () => matchMedia("(min-width: 800px)").matches;
+
+function buildLayers() {
   for (const [id, label] of Object.entries(BASES) as [Base, string][]) {
     const input = el("input", { type: "radio", name: "base", value: id, checked: prefs.base === id });
     input.addEventListener("change", () => {
@@ -142,32 +155,111 @@ function buildControls() {
     legend.append(el("li", {}, swatch, label));
   }
   $("layers").append(
-    el("h1", { textContent: meta.name }),
-    el("p", { className: "sub", textContent: "Mississippi" }),
+    el("h1", { textContent: state.name }),
     ...switches,
     legend,
     el("p", { className: "fine", textContent: "Lines are approximate and are not a survey." }),
   );
-
-  const toggle = $<HTMLButtonElement>("layers-toggle");
-  const setOpen = (open: boolean) => {
-    $("layers").hidden = !open;
-    toggle.setAttribute("aria-expanded", String(open));
-  };
-  toggle.addEventListener("click", () => setOpen($("layers").hidden !== false));
-  setOpen(matchMedia("(min-width: 800px)").matches);
+  for (const id of ["layers", "counties"] as const) {
+    $(`${id}-toggle`).addEventListener("click", () => openPanel(panelOpen(id) ? null : id));
+  }
+  openPanel(isWide() ? "layers" : null);
 }
+
+// ---- Counties -------------------------------------------------------------
+
+const progress = new Map<string, number>();
+const failed = new Set<string>();
+
+async function downloadCounty(county: County) {
+  if (progress.has(county.slug)) return;
+  failed.delete(county.slug);
+  progress.set(county.slug, 0);
+  refreshCounty(county);
+  try {
+    await packs.download(county, (fraction) => {
+      progress.set(county.slug, fraction);
+      refreshCounty(county);
+    });
+    reloadCountyTiles();
+  } catch (e) {
+    console.error(e);
+    failed.add(county.slug);
+  }
+  progress.delete(county.slug);
+  refreshCounty(county);
+  updateHint();
+}
+
+/** The download button and its states. Every copy on screen updates together. */
+function downloadControl(county: County) {
+  const box = el("div", { className: "download" });
+  box.dataset.county = county.slug;
+  fillDownload(box, county);
+  return box;
+}
+function fillDownload(box: HTMLElement, county: County) {
+  const fraction = progress.get(county.slug);
+  if (fraction !== undefined) {
+    const bar = el("progress", { max: 1, value: fraction });
+    bar.setAttribute("aria-label", `Downloading ${county.name} County`);
+    box.replaceChildren(bar, el("span", { textContent: `${Math.floor(fraction * 100)}%` }));
+    return;
+  }
+  const button = el("button", { type: "button" });
+  if (packs.has(county.slug) && !packs.isOutdated(county.slug)) {
+    button.textContent = "Remove";
+    button.className = "quiet";
+    button.addEventListener("click", () => {
+      void packs.remove(county.slug).then(() => {
+        reloadCountyTiles();
+        refreshCounty(county);
+        closeDetail();
+      });
+    });
+  } else {
+    const verb = failed.has(county.slug) ? "Try again" : packs.isOutdated(county.slug) ? "Update" : "Download";
+    button.textContent = `${verb}, ${megabytes(packSize(county))}`;
+    button.addEventListener("click", () => void downloadCounty(county));
+  }
+  box.replaceChildren(button, ...(failed.has(county.slug) ? [el("span", { className: "error", textContent: "Download failed. Check your connection." })] : []));
+}
+function refreshCounty(county: County) {
+  for (const box of document.querySelectorAll<HTMLElement>(`.download[data-county="${county.slug}"]`)) fillDownload(box, county);
+}
+
+function buildCounties() {
+  const list = el("ul", { className: "counties" });
+  for (const county of state.counties) {
+    const go = el("button", { type: "button", className: "quiet name", textContent: county.name });
+    go.addEventListener("click", () => {
+      map.fitBounds(county.bounds, { padding: 30 });
+      if (!isWide()) openPanel(null);
+    });
+    list.append(el("li", {}, go, ...(isPhone ? [downloadControl(county)] : [])));
+  }
+  $("counties").append(
+    el("h1", { textContent: "Counties" }),
+    el("p", {
+      className: "sub",
+      textContent: isPhone ? "Download a county to see its property lines and owners, even without a signal." : "Choose a county to go there.",
+    }),
+    list,
+  );
+}
+
+// ---- Hint at the bottom of the map ------------------------------------------
 
 let offline = false;
 function updateHint() {
-  const text =
+  $("hint").textContent =
     offline && prefs.base !== "map" ? "Can't load this base map. Switch to Map, which works offline."
     : map.getZoom() < PARCEL_ZOOM ? "Zoom in to see property lines"
     : "";
-  $("hint").textContent = text;
 }
 map.on("zoomend", updateHint);
 map.on("error", (e) => {
+  if (e.error?.message === NOT_DOWNLOADED) return;
   const source = (e as { sourceId?: string }).sourceId;
   // NAIP only sharpens the USGS imagery beneath it, so its failures are harmless.
   if (source === "usgs-imagery" || source === "usgs-topo") {
@@ -230,20 +322,26 @@ function parcelCard(p: Parcel) {
 
 function inspect(point: Point, lngLat: { lng: number; lat: number }) {
   const hits = map.queryRenderedFeatures(point, { layers: HIT_LAYERS });
-  const parcelHits = unique(hits.filter((f) => f.layer.id === "hit-parcels"));
+  const of = (layer: string) => unique(hits.filter((f) => f.layer.id === layer));
+  const parcelHits = of("hit-parcels");
   const parcels = parcelHits.map((f) => f.properties as Parcel);
-  const land = unique(hits.filter((f) => f.layer.id === "hit-land")).map((f) => f.properties as Land);
-  const zoomedOut = map.getZoom() < PARCEL_ZOOM;
-  if (parcels.length === 0 && land.length === 0) {
+  const land = of("hit-land").map((f) => f.properties as Land);
+  const county = counties.get(of("hit-county")[0]?.properties.slug as string);
+  if (!county && land.length === 0 && parcels.length === 0) {
     closeDetail();
     return;
   }
 
   const close = el("button", { type: "button", className: "close", textContent: "Close" });
   close.addEventListener("click", closeDetail);
-  const statuses = zoomedOut && land.length === 0 ? [] : landStatus(land, parcels);
+  const missing = county && !packs.has(county.slug);
+  const zoomedOut = map.getZoom() < PARCEL_ZOOM;
+  // Without ownership records, silence about public land isn't evidence of private land.
+  const statuses = parcels.length === 0 && land.length === 0 ? [] : landStatus(land, parcels);
+  const where = [`${lngLat.lat.toFixed(5)}, ${lngLat.lng.toFixed(5)}`];
+  if (county) where.push(`${county.name} County`);
   $("detail").replaceChildren(
-    el("header", {}, el("span", { textContent: `${lngLat.lat.toFixed(5)}, ${lngLat.lng.toFixed(5)}` }), close),
+    el("header", {}, el("span", { textContent: where.join("\n") }), close),
     ...statuses.map((s) => {
       const node = el("div", { className: "status" }, el("strong", { textContent: s.title }), el("p", { textContent: s.body }));
       node.dataset.tone = s.tone;
@@ -251,22 +349,43 @@ function inspect(point: Point, lngLat: { lng: number; lat: number }) {
     }),
     ...(parcels.length > 1 ? [el("p", { className: "sub", textContent: `${parcels.length} tax records cover this spot.` })] : []),
     ...parcels.map(parcelCard),
-    ...(zoomedOut ? [el("p", { className: "sub", textContent: "Zoom in to see who owns this spot." })] : []),
+    ...(missing && parcels.length === 0
+      ? [el("p", { textContent: `Download ${county.name} County to see property lines and owners here.` }), downloadControl(county)]
+      : zoomedOut ? [el("p", { className: "sub", textContent: "Zoom in to see who owns this spot." })]
+      : parcels.length === 0 ? [el("p", { className: "sub", textContent: "No tax parcel is mapped here. It may be a road or water." })]
+      : []),
   );
   $("detail").hidden = false;
   $("detail").scrollTop = 0;
+  if (!isWide()) openPanel(null);
   select(parcelHits.map((f) => Number(f.id)));
 }
 
 map.on("click", (e) => inspect(e.point, e.lngLat));
 map.on("mousemove", (e) => {
-  map.getCanvas().style.cursor = map.queryRenderedFeatures(e.point, { layers: HIT_LAYERS }).length ? "pointer" : "";
+  map.getCanvas().style.cursor = map.queryRenderedFeatures(e.point, { layers: ["hit-parcels", "hit-land"] }).length ? "pointer" : "";
 });
 addEventListener("keydown", (e) => {
   if (e.key === "Escape") closeDetail();
 });
+if (isPhone) {
+  void App.addListener("backButton", () => {
+    if (!$("detail").hidden) closeDetail();
+    else if (!isWide() && (panelOpen("layers") || panelOpen("counties"))) openPanel(null);
+    else void App.minimizeApp();
+  });
+}
 
-buildControls();
+buildLayers();
+buildCounties();
 map.once("styledata", applyVisibility);
 map.once("load", updateHint);
+// The credits open over the hint on a narrow screen; there they start behind their (i) button.
+if (!isWide()) {
+  map.once("idle", () => {
+    const credits = document.querySelector(".maplibregl-ctrl-attrib");
+    credits?.removeAttribute("open");
+    credits?.classList.remove("maplibregl-compact-show");
+  });
+}
 if (import.meta.env.DEV) Object.assign(window, { map });
