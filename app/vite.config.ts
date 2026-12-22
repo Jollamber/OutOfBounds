@@ -2,13 +2,13 @@ import { createReadStream, statSync } from "node:fs";
 import { join } from "node:path";
 import { defineConfig, type Connect, type Plugin } from "vite";
 
-const PACKS = join(import.meta.dirname, "../data/packs/ms");
+const PACKS = join(import.meta.dirname, "../data/packs");
 
 /** Serves the county files, which are too big to copy into every build. */
 const servePacks: Connect.NextHandleFunction = (req, res, next) => {
-  const name = /^\/packs\/([a-z-]+\.pmtiles)(?:\?.*)?$/.exec(req.url ?? "")?.[1];
+  const [, own, name] = /^\/packs\/(county\/)?([a-z-]+\.pmtiles)(?:\?.*)?$/.exec(req.url ?? "") ?? [];
   if (!name) return next();
-  const path = join(PACKS, name);
+  const path = join(PACKS, own ? "ms-county" : "ms", name);
   const size = statSync(path, { throwIfNoEntry: false })?.size;
   if (size === undefined) {
     res.statusCode = 404;

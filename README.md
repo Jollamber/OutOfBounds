@@ -17,6 +17,18 @@ Confirm boundaries, ownership and hunting rules before you go.
 Downloaded counties work offline with the **Map** base. Satellite and Topo need a
 connection. Needs Android 8 or newer.
 
+## Choose where property records come from
+
+Open **Counties** and pick a source under **Property records**:
+
+- **County maps**, the default, use the parcel map a county publishes itself. These are usually one to two
+  years newer than MARIS, but not every county has one.
+- **MARIS 2024** is the statewide file, built from every county's 2024 tax roll.
+
+A county without a newer map of its own uses MARIS either way. The list of counties shows the source and
+date for each one, and every parcel says where its record came from. On a phone each source is a separate
+download, and you can keep both.
+
 ## Run it on a desktop
 
 ### 1. Build the map data
@@ -38,8 +50,13 @@ Put the `pmtiles` program from https://github.com/protomaps/go-pmtiles/releases
     tools/venv/bin/python pipeline/build.py              # all 82 counties
     tools/venv/bin/python pipeline/build.py scott leake  # or just a few
 
-The whole state needs about 10 GB of disk and, once the sources are downloaded,
-a few minutes. Checks for each county are written to `data/work/report.json`.
+Then add the counties' own maps, which build on the files from the first step:
+
+    tools/venv/bin/python pipeline/county_maps.py
+
+The whole state needs about 20 GB of disk. The county maps take
+about half an hour to download the first time. Checks for each county are
+written to `data/work/report.json` and `data/work/county/report.json`.
 
 ### 2. Run the app
 
@@ -67,14 +84,19 @@ with the same key can update an installed copy.
   inside the app, and two larger files per county.
 - `pipeline/owners.py` sorts tax roll names into federal, state, school, tribal and so on. A name it
   doesn't recognise is treated as private. Test it with `tools/venv/bin/python -m unittest discover -s pipeline`.
+- `pipeline/county_maps.py` does the same for the counties' own maps, listed in `pipeline/sources.json`.
+  It compares each one with the statewide file and leaves out any that aren't clearly newer. Lincoln and
+  Warren counties have public maps too, but in December 2026 both were older than the statewide file.
 - `app/` is a TypeScript web app using MapLibre GL JS. Capacitor wraps the same code as an Android app.
-- County files are published as a separate `data-ms-…` release, which the Android app downloads from.
+- County files are published as separate `data-ms-…` (statewide records and basemaps) and `data-ms-county-…`
+  (the counties' own records) releases, which the Android app downloads from.
 - `app/src/land.ts` decides what to tell you about a spot, including when sources disagree. Test it with `npm test`.
 
 ## Data sources
 
 | Layer | Source |
 |---|---|
+| Parcels, county maps, copied December 2026 | County tax assessors and their mapping vendors; layers listed in [sources.json](pipeline/sources.json) |
 | Parcels, 2024 tax year | County tax assessors, MDEQ, MARIS |
 | Wildlife Management Areas, 2026 | MDWFP, MARIS |
 | Public land | USGS PAD-US 4.1 |
@@ -82,6 +104,9 @@ with the same key can update an installed copy.
 | Imagery | USGS The National Map; NAIP 2025 from MARIS |
 | Topo | USGS The National Map |
 | Roads and place names | OpenStreetMap contributors (ODbL), Protomaps |
+
+The county map services are public, but none of them states terms for reuse. If you maintain one
+and want it left out, open an issue.
 
 PAD-US lists 16th Section land as open access. The pipeline overrides that,
 because hunting rights on it are leased. Private inholdings, refuges and limited

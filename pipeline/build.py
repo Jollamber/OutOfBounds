@@ -156,6 +156,23 @@ def text(series):
     return series.map(clean)
 
 
+def write_parcels(parcels, slug, folder):
+    """Write a county's parcels, owner labels and coverage area for the tile step."""
+    parcels = parcels.to_crs(4326)
+    labels = parcels.loc[parcels.owner != "", ["fid", "owner", "acres", "geometry"]].copy()
+    labels.geometry = labels.geometry.make_valid().representative_point()
+    write_lines(parcels, folder / "parcels" / f"{slug}.geojsonl")
+    write_lines(labels, folder / "labels" / f"{slug}.geojsonl")
+
+    # The area a county's download must cover: every ~1 km cell that holds a parcel.
+    b = np.floor(parcels.bounds.to_numpy() * 100).astype(int)
+    cells = {(x, y) for x0, y0, x1, y1 in b for x in range(x0, x1 + 1) for y in range(y0, y1 + 1)}
+    cover = shapely.union_all([shapely.box(x / 100, y / 100, (x + 1) / 100, (y + 1) / 100) for x, y in cells])
+    (folder / "cover").mkdir(parents=True, exist_ok=True)
+    (folder / "cover" / f"{slug}.wkb").write_bytes(shapely.to_wkb(cover))
+    return parcels
+
+
 def build_county(slug, num, refresh):
     """Write one county's parcels as GeoJSON lines and return its quality report."""
     raw = pyogrio.read_dataframe(shapefile(county_zip(slug, refresh)))
@@ -187,19 +204,7 @@ def build_county(slug, num, refresh):
         geometry=raw.geometry,
         crs=raw.crs,
     )
-    parcels = parcels.to_crs(4326)
-    labels = parcels.loc[parcels.owner != "", ["fid", "owner", "acres", "geometry"]].copy()
-    labels.geometry = labels.geometry.make_valid().representative_point()
-    write_lines(parcels, WORK / "parcels" / f"{slug}.geojsonl")
-    write_lines(labels, WORK / "labels" / f"{slug}.geojsonl")
-
-    # The area a county's download must cover: every ~1 km cell that holds a parcel.
-    b = np.floor(parcels.bounds.to_numpy() * 100).astype(int)
-    cells = {(x, y) for x0, y0, x1, y1 in b for x in range(x0, x1 + 1) for y in range(y0, y1 + 1)}
-    cover = shapely.union_all([shapely.box(x / 100, y / 100, (x + 1) / 100, (y + 1) / 100) for x, y in cells])
-    (WORK / "cover").mkdir(parents=True, exist_ok=True)
-    (WORK / "cover" / f"{slug}.wkb").write_bytes(shapely.to_wkb(cover))
-
+    parcels = write_parcels(parcels, slug, WORK)
     return {
         "slug": slug,
         "source_records": total,
@@ -320,9 +325,9 @@ def basemap(counties, build, refresh):
     return path
 
 
-def crosscheck(slug, land, county):
+def crosscheck(slug, land, county, folder=WORK):
     """How well do the tax roll and the public land layer agree?"""
-    p = pyogrio.read_dataframe(WORK / "parcels" / f"{slug}.geojsonl").to_crs(EQUAL_AREA)
+    p = pyogrio.read_dataframe(folder / "parcels" / f"{slug}.geojsonl").to_crs(EQUAL_AREA)
     near = land.cx[slice(*p.total_bounds[[0, 2]]), slice(*p.total_bounds[[1, 3]])]
     # Reprojecting can fold an edge over. Repair both sides and keep only their areas,
     # and snap to a millimetre so near-identical edges don't trip the overlay.
@@ -406,6 +411,7 @@ def main():
         extract(state, parcels, f"--region={region}")
         extract(base, detail, f"--region={region}", f"--minzoom={OVERVIEW_ZOOM + 1}")
         index.append({
+            "num": int(county.num),
             "slug": county.slug,
             "name": county.name,
             "bounds": [round(float(v), 4) for v in cover.bounds],

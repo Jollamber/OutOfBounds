@@ -9,7 +9,7 @@ import { Protocol } from "pmtiles";
 import { $, el, megabytes } from "./dom";
 import { makeDraggable } from "./sheet";
 import { landStatus, type Land, type Parcel } from "./land";
-import { Packs, isPhone, openMap, packSize, type County, type State } from "./packs";
+import { Packs, isPhone, openMap, type County, type Source, type State } from "./packs";
 import { COLORS, HIT_LAYERS, PARCEL_ZOOM, baseLayers, buildStyle, hatch, overlayLayers, type Base, type Overlay } from "./style";
 import "./style.css";
 
@@ -21,6 +21,7 @@ const OVERLAYS: Record<Overlay, string> = {
   wma: "Wildlife Management Areas",
   section16: "16th Section school land",
 };
+const SOURCES: Record<Source, string> = { county: "County maps", maris: "MARIS 2024" };
 const LEGEND: [string, string, string][] = [
   ["fill", COLORS.federal, "Federal land"],
   ["fill", COLORS.state, "State land"],
@@ -33,14 +34,15 @@ const LEGEND: [string, string, string][] = [
 
 // ---- Remembered choices -------------------------------------------------
 
-interface Prefs { base: Base; off: Overlay[] }
+interface Prefs { base: Base; off: Overlay[]; source: Source }
 function loadPrefs(): Prefs {
-  const fallback: Prefs = { base: "satellite", off: [] };
+  const fallback: Prefs = { base: "satellite", off: [], source: "county" };
   try {
     const saved = JSON.parse(localStorage.getItem("prefs") ?? "{}") as Partial<Prefs>;
     return {
       base: saved.base && saved.base in BASES ? saved.base : fallback.base,
       off: Array.isArray(saved.off) ? saved.off.filter((o) => o in OVERLAYS) : [],
+      source: saved.source && saved.source in SOURCES ? saved.source : fallback.source,
     };
   } catch {
     return fallback;
@@ -64,7 +66,7 @@ protocol.add(openMap(overlaysUrl));
 addProtocol("pmtiles", protocol.tile);
 
 const state = (await (await fetch("data/ms/state.json")).json()) as State;
-const packs = await Packs.load(state, new URL("data/ms/basemap.pmtiles", document.baseURI).href);
+const packs = await Packs.load(state, prefs.source, new URL("data/ms/basemap.pmtiles", document.baseURI).href);
 const counties = new Map(state.counties.map((c) => [c.slug, c]));
 
 const [west, south, east, north] = state.bounds;
@@ -157,9 +159,12 @@ function buildLayers() {
     swatch.style.setProperty("--c", color);
     legend.append(el("li", {}, swatch, label));
   }
+  const records = el("button", { type: "button", className: "quiet records" }, el("span", { textContent: "Property records" }), el("strong", { id: "records-in-use", textContent: SOURCES[packs.source] }));
+  records.addEventListener("click", () => openPanel("counties"));
   $("layers").append(
     el("h1", { textContent: state.name }),
     ...switches,
+    records,
     legend,
     el("p", { className: "fine", textContent: "Lines are approximate and are not a survey." }),
   );
@@ -173,8 +178,36 @@ function buildLayers() {
 
 const progress = new Map<string, number>();
 const failed = new Set<string>();
-/** The tapped spot whose details need a county that isn't downloaded yet. */
-let awaiting: { county: string; at: LngLat } | null = null;
+/** The tapped spot, so its details can be shown again when the records behind them change. */
+let tapped: { county?: string; at: LngLat } | null = null;
+
+/** Reload the property lines, then show the tapped spot again from the new records. */
+function recordsChanged(county?: string) {
+  reloadCountyTiles();
+  const spot = tapped;
+  if (!spot || (county && spot.county !== county)) return;
+  map.once("idle", () => {
+    if (tapped === spot) inspect(map.project(spot.at), spot.at);
+  });
+}
+
+const shortDate = (iso: string) => new Date(`${iso}T00:00`).toLocaleDateString("en-US", { month: "short", year: "numeric" });
+/** Some counties leave dates out of their records. Then all that's known is when the map was copied. */
+const ownDate = ({ newest, downloaded }: NonNullable<County["own"]>) =>
+  newest ? `records to ${shortDate(newest)}` : `copied ${shortDate(downloaded)}`;
+function sourceName(county: County, source: Source) {
+  return source === "county" && county.own ? `County map, ${ownDate(county.own)}` : "MARIS, 2024 tax roll";
+}
+
+function setSource(source: Source) {
+  if (source === packs.source) return;
+  prefs.source = packs.source = source;
+  savePrefs();
+  for (const input of document.querySelectorAll<HTMLInputElement>('input[name="source"]')) input.checked = input.value === source;
+  $("records-in-use").textContent = SOURCES[source];
+  for (const county of state.counties) refreshCounty(county);
+  recordsChanged();
+}
 
 async function downloadCounty(county: County) {
   if (progress.has(county.slug)) return;
@@ -186,14 +219,7 @@ async function downloadCounty(county: County) {
       progress.set(county.slug, fraction);
       refreshCounty(county);
     });
-    reloadCountyTiles();
-    // Someone who tapped a spot to get its county wants to see who owns that spot.
-    const spot = awaiting?.county === county.slug ? awaiting : null;
-    if (spot) {
-      map.once("idle", () => {
-        if (awaiting === spot) inspect(map.project(spot.at), spot.at);
-      });
-    }
+    recordsChanged(county.slug);
   } catch (e) {
     console.error(e);
     failed.add(county.slug);
@@ -204,9 +230,10 @@ async function downloadCounty(county: County) {
 }
 
 /** The download button and its states. Every copy on screen updates together. */
-function downloadControl(county: County) {
+function downloadControl(county: County, removable = true) {
   const box = el("div", { className: "download" });
   box.dataset.county = county.slug;
+  box.dataset.removable = String(removable);
   fillDownload(box, county);
   return box;
 }
@@ -218,26 +245,53 @@ function fillDownload(box: HTMLElement, county: County) {
     box.replaceChildren(bar, el("span", { textContent: `${Math.floor(fraction * 100)}%` }));
     return;
   }
-  const button = el("button", { type: "button" });
-  if (packs.has(county.slug) && !packs.isOutdated(county.slug)) {
-    button.textContent = "Remove";
-    button.className = "quiet";
+  const size = packs.downloadSize(county);
+  const inUse = packs.inUse(county);
+  const items: HTMLElement[] = [];
+  if (size > 0) {
+    const verb = failed.has(county.slug) ? "Try again" : inUse === packs.wanted(county) ? "Update" : "Download";
+    const button = el("button", { type: "button", textContent: `${verb}, ${megabytes(size)}` });
+    button.addEventListener("click", () => void downloadCounty(county));
+    items.push(button);
+  }
+  if (inUse && box.dataset.removable === "true") {
+    const button = el("button", { type: "button", className: "quiet", textContent: "Remove" });
+    button.setAttribute("aria-label", `Remove ${county.name} County`);
     button.addEventListener("click", () => {
       void packs.remove(county.slug).then(() => {
+        closeDetail();
         reloadCountyTiles();
         refreshCounty(county);
-        closeDetail();
       });
     });
-  } else {
-    const verb = failed.has(county.slug) ? "Try again" : packs.isOutdated(county.slug) ? "Update" : "Download";
-    button.textContent = `${verb}, ${megabytes(packSize(county))}`;
-    button.addEventListener("click", () => void downloadCounty(county));
+    items.push(button);
   }
-  box.replaceChildren(button, ...(failed.has(county.slug) ? [el("span", { className: "error", textContent: "Download failed. Check your connection." })] : []));
+  if (failed.has(county.slug)) items.push(el("span", { className: "error", textContent: "Download failed. Check your connection." }));
+  box.replaceChildren(...items);
 }
 function refreshCounty(county: County) {
   for (const box of document.querySelectorAll<HTMLElement>(`.download[data-county="${county.slug}"]`)) fillDownload(box, county);
+  for (const note of document.querySelectorAll<HTMLElement>(`.source[data-county="${county.slug}"]`)) note.textContent = sourceNote(county);
+}
+
+/** Which records a county uses, for the list of counties. */
+function sourceNote(county: County) {
+  const wanted = packs.wanted(county);
+  const inUse = packs.inUse(county);
+  if (inUse && inUse !== wanted) return `Using ${sourceName(county, inUse)}`;
+  return packs.source === "county" && !county.own ? "MARIS, 2024 tax roll. No newer county map" : sourceName(county, wanted);
+}
+
+function sourcePicker() {
+  const picker = el("div", { className: "segmented" });
+  picker.setAttribute("role", "radiogroup");
+  picker.setAttribute("aria-label", "Property records");
+  for (const [id, label] of Object.entries(SOURCES) as [Source, string][]) {
+    const input = el("input", { type: "radio", name: "source", value: id, checked: packs.source === id });
+    input.addEventListener("change", () => setSource(id));
+    picker.append(el("label", {}, input, el("span", { textContent: label })));
+  }
+  return picker;
 }
 
 function buildCounties() {
@@ -248,9 +302,17 @@ function buildCounties() {
       map.fitBounds(county.bounds, { padding: 30 });
       if (!isWide()) openPanel(null);
     });
-    list.append(el("li", {}, go, ...(isPhone ? [downloadControl(county)] : [])));
+    const note = el("span", { className: "source", textContent: sourceNote(county) });
+    note.dataset.county = county.slug;
+    list.append(el("li", {}, el("div", { className: "place" }, go, note), ...(isPhone ? [downloadControl(county)] : [])));
   }
   $("counties").append(
+    el("h1", { textContent: "Property records" }),
+    sourcePicker(),
+    el("p", {
+      className: "sub",
+      textContent: `County maps are newer and cover ${state.counties.filter((c) => c.own).length} of ${state.counties.length} counties. The rest use MARIS, the statewide file from 2024.`,
+    }),
     el("h1", { textContent: "Counties" }),
     el("p", {
       className: "sub",
@@ -299,7 +361,7 @@ function select(ids: number[]) {
 const sheet = makeDraggable($("detail"), isWide, () => $("bar").getBoundingClientRect().bottom + 8);
 
 function closeDetail() {
-  awaiting = null;
+  tapped = null;
   $("detail").hidden = true;
   select([]);
 }
@@ -313,7 +375,33 @@ const usDate = (iso: string) => {
   return `${Number(m)}/${Number(d)}/${y}`;
 };
 
-function parcelCard(p: Parcel) {
+/** Parcel ids carry their county's number, and those from county maps start at 500,000. */
+function origin(id: number): [County | undefined, Source] {
+  return [state.counties.find((c) => c.num === Math.floor(id / 1_000_000)), id % 1_000_000 >= 500_000 ? "county" : "maris"];
+}
+function originNote(id: number, taxYear: string) {
+  const [county, source] = origin(id);
+  if (source === "maris" || !county?.own) return `From the statewide ${taxYear} tax roll (MARIS). Recent sales may be missing.`;
+  const { newest } = county.own;
+  return `From ${county.name} County's own map, copied ${shortDate(county.own.downloaded)}${newest ? `, with records to ${shortDate(newest)}` : ""}. Recent sales may be missing.`;
+}
+
+/** Offers the other source for a spot, when there is one. */
+function otherRecords(county: County) {
+  if (!county.own) return [];
+  const inUse = packs.inUse(county);
+  if (inUse && inUse !== packs.wanted(county)) {
+    const what = packs.source === "county" ? `${county.name} County's own map has newer records.` : "The MARIS 2024 records aren't downloaded for this county.";
+    return [el("p", { className: "sub other", textContent: what }), downloadControl(county, false)];
+  }
+  const other = inUse === "county" ? "maris" : "county";
+  if (!packs.has(county, other)) return [];
+  const button = el("button", { type: "button", className: "quiet other", textContent: other === "maris" ? "Switch to MARIS 2024" : "Switch to the county map" });
+  button.addEventListener("click", () => setSource(other));
+  return [button];
+}
+
+function parcelCard(p: Parcel, id: number) {
   const acres = p.acres.toLocaleString("en-US", { maximumFractionDigits: p.acres < 10 ? 2 : 1 });
   const gap = p.tax_acres > 0 && Math.abs(p.tax_acres - p.acres) / Math.max(p.tax_acres, p.acres) > 0.1;
   return el(
@@ -330,7 +418,7 @@ function parcelCard(p: Parcel) {
       ...row("Deed", [p.deed, p.deed_date && usDate(p.deed_date)].filter(Boolean).join(", ")),
       ...row("Legal", p.legal),
     ),
-    el("p", { className: "fine", textContent: `${p.tax_year} tax roll. Recent sales may be missing.` }),
+    el("p", { className: "fine", textContent: originNote(id, p.tax_year) }),
   );
 }
 
@@ -348,8 +436,8 @@ function inspect(point: Point, lngLat: LngLat) {
 
   const close = el("button", { type: "button", className: "close", textContent: "Close" });
   close.addEventListener("click", closeDetail);
-  const missing = county && !packs.has(county.slug);
-  awaiting = county && missing && parcels.length === 0 ? { county: county.slug, at: lngLat } : null;
+  const missing = county && !packs.inUse(county);
+  tapped = { county: county?.slug, at: lngLat };
   const zoomedOut = map.getZoom() < PARCEL_ZOOM;
   // Without ownership records, silence about public land isn't evidence of private land.
   const statuses = parcels.length === 0 && land.length === 0 ? [] : landStatus(land, parcels);
@@ -363,9 +451,10 @@ function inspect(point: Point, lngLat: LngLat) {
       return node;
     }),
     ...(parcels.length > 1 ? [el("p", { className: "sub", textContent: `${parcels.length} tax records cover this spot.` })] : []),
-    ...parcels.map(parcelCard),
+    ...parcelHits.map((f) => parcelCard(f.properties as Parcel, Number(f.id))),
+    ...(county && parcels.length > 0 ? otherRecords(county) : []),
     ...(missing && parcels.length === 0
-      ? [el("p", { textContent: `Download ${county.name} County to see property lines and owners here.` }), downloadControl(county)]
+      ? [el("p", { textContent: `Download ${county.name} County to see property lines and owners here.` }), downloadControl(county, false)]
       : zoomedOut ? [el("p", { className: "sub", textContent: "Zoom in to see who owns this spot." })]
       : parcels.length === 0 ? [el("p", { className: "sub", textContent: "No tax parcel is mapped here. It may be a road or water." })]
       : []),
@@ -373,11 +462,13 @@ function inspect(point: Point, lngLat: LngLat) {
   $("detail").hidden = false;
   $("detail").scrollTop = 0;
   sheet.refit();
-  if (!isWide()) openPanel(null);
   select(parcelHits.map((f) => Number(f.id)));
 }
 
-map.on("click", (e) => inspect(e.point, e.lngLat));
+map.on("click", (e) => {
+  inspect(e.point, e.lngLat);
+  if (!isWide() && !$("detail").hidden) openPanel(null);
+});
 map.on("mousemove", (e) => {
   map.getCanvas().style.cursor = map.queryRenderedFeatures(e.point, { layers: ["hit-parcels", "hit-land"] }).length ? "pointer" : "";
 });
